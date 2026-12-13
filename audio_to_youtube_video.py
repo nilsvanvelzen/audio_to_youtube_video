@@ -7,6 +7,7 @@ Zet m4a audiobestanden om naar een video met afbeelding en YouTube beschrijving.
 import os
 import sys
 import re
+import shlex
 import subprocess
 from pathlib import Path
 from datetime import timedelta
@@ -113,7 +114,7 @@ class AudioToYouTubeConverter:
                  str(bestandspad)],
                 capture_output=True,
                 text=True,
-                timeout=10
+                timeout=100
             )
             if result.stdout.strip():
                 return float(result.stdout.strip())
@@ -126,70 +127,23 @@ class AudioToYouTubeConverter:
         """Zet seconden om naar HH:MM:SS formaat."""
         return str(timedelta(seconds=int(seconden)))
 
-    def _create_silent_audio(self, duur: float, output: Path) -> bool:
-        """Maak stille audio track van gegeven duur."""
+    def _run_ffmpeg(self, command: List[str], timeout: int,
+                    controleer_stderr: bool = False) -> None:
+        """Log het commando en voer FFmpeg uit."""
+        command_str = (subprocess.list2cmdline(command) if os.name == "nt"
+                       else " ".join(shlex.quote(arg) for arg in command))
+        log_bestand = self.output_bestand.with_suffix(".ffmpeg.log")
+        with log_bestand.open("a", encoding="utf-8") as log:
+            log.write(command_str + "\n")
+        print(f"FFmpeg: {command_str}")
         try:
-            subprocess.run(
-                ["ffmpeg", "-f", "lavfi", "-i", f"anullsrc=r=44100:cl=mono",
-                 "-t", str(duur), "-q:a", "9", "-acodec", "libmp3lame",
-                 str(output), "-y"],
-                capture_output=True,
-                timeout=30
-            )
-            return output.exists()
-        except subprocess.TimeoutExpired:
-            return False
-
-    def _create_afbeelding_video(self, 
-                                 afbeelding: Path,
-                                 duur: float,
-                                 output: Path) -> bool:
-        """Maak video van afbeelding met gegeven duur."""
-        try:
-            resolutie_str = self.resolutie_mapping.get(self.resolutie, "1920:1080")
-            subprocess.run(
-                ["ffmpeg", "-loop", "1", "-i", str(afbeelding),
-                 "-c:v", "libx264", "-pix_fmt", "yuv420p",
-                 "-video_track_timescale", "24000",
-                 "-vf", f"scale={resolutie_str}:force_original_aspect_ratio=decrease,"
-                        f"pad={resolutie_str}:(ow-iw)/2:(oh-ih)/2:color=black",
-                 "-t", str(duur), str(output), "-y"],
-                capture_output=True,
-                timeout=120
-            )
-            return output.exists()
-        except subprocess.TimeoutExpired:
-            return False
-
-    def build_concat_file(self, temp_dir: Path) -> Path:
-        """Bouw FFmpeg concat demuxer bestand."""
-        concat_file = temp_dir / "concat.txt"
-        
-        with open(concat_file, "w") as f:
-            huidige_tijd = 0.0
-            
-            for idx, track in enumerate(self.tracks):
-                # Audio segment
-                audio_file = temp_dir / f"{idx:02d}_audio.m4a"
-                video_file = temp_dir / f"{idx:02d}_video.mp4"
-                segment_file = temp_dir / f"{idx:02d}_segment.mp4"
-                
-                # Maak video van afbeelding
-                if self.afbeelding_pad:
-                    if not self._create_afbeelding_video(self.afbeelding_pad, track.duur, video_file):
-                        raise RuntimeError(f"Kon geen video maken voor '{track.titel}'")
-                else:
-                    # Fallback: stille audio alleen
-                    if not self._create_silent_audio(track.duur, audio_file):
-                        raise RuntimeError(f"Kon geen geluid maken voor '{track.titel}'")
-                
-                # Voeg toe aan concat file
-                if self.afbeelding_pad:
-                    f.write(f"file '{video_file.absolute()}'\n")
-                
-                huidige_tijd += track.duur
-        
-        return concat_file
+            result = subprocess.run(command, capture_output=True, text=True, errors="replace",
+                                    timeout=timeout, check=True)
+        except subprocess.CalledProcessError as e:
+            raise RuntimeError(f"FFmpeg mislukt:\n{e.stderr}") from e
+        # FFmpeg kan bij een concat-invoerfout toch met code 0 afsluiten.
+        if controleer_stderr and result.stderr.strip():
+            raise RuntimeError(f"FFmpeg meldde fouten:\n{result.stderr}")
 
     def maak_video(self) -> bool:
         """Maak de finale video door alle tracks te concateneren."""
@@ -233,23 +187,23 @@ class AudioToYouTubeConverter:
             print(f"❌ Fout bij video creatie: {e}")
             return False
         
-        finally:
-            # Cleanup temp files
-            self._cleanup_temp_dir(temp_dir)
-
     def _concat_audio_files(self, audio_files: List[str], output: Path) -> None:
         """Concateneer audio bestanden."""
         concat_file = output.parent / "audio_concat.txt"
         
-        with open(concat_file, "w") as f:
+        with open(concat_file, "w", encoding="utf-8") as f:
             for audio_file in audio_files:
-                f.write(f"file '{Path(audio_file).absolute()}'\n")
-        
-        subprocess.run(
-            ["ffmpeg", "-f", "concat", "-safe", "0", "-i", str(concat_file),
+                path = str(Path(audio_file).absolute())
+                if "\n" in path or "\r" in path:
+                    raise ValueError(f"Regelafbreking in audiopad niet ondersteund: {path!r}")
+                escaped_path = path.replace("'", "'\\''")
+                f.write(f"file '{escaped_path}'\n")
+
+        self._run_ffmpeg(
+            ["ffmpeg", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(concat_file),
              "-c", "copy", str(output), "-y"],
-            capture_output=True,
-            timeout=600
+            timeout=6000,
+            controleer_stderr=True
         )
         
         concat_file.unlink()
@@ -264,7 +218,7 @@ class AudioToYouTubeConverter:
         # Maak video van afbeelding
         resolutie_str = self.resolutie_mapping.get(self.resolutie, "1920:1080")
         
-        subprocess.run(
+        self._run_ffmpeg(
             ["ffmpeg", "-loop", "1", "-i", str(image),
              "-i", str(audio),
              "-c:v", "libx264", "-c:a", "aac",
@@ -274,8 +228,7 @@ class AudioToYouTubeConverter:
              "-t", str(duur),
              "-shortest",
              str(self.output_bestand), "-y"],
-            capture_output=True,
-            timeout=600
+            timeout=6000
         )
 
     def _create_video_audio_only(self, audio: Path) -> None:
@@ -287,26 +240,15 @@ class AudioToYouTubeConverter:
         
         resolutie_str = self.resolutie_mapping.get(self.resolutie, "1920:1080")
         
-        subprocess.run(
+        self._run_ffmpeg(
             ["ffmpeg", "-f", "lavfi", "-i", f"color=c=black:s={resolutie_str}:d={duur}",
              "-i", str(audio),
              "-c:v", "libx264", "-c:a", "aac",
              "-pix_fmt", "yuv420p",
              "-t", str(duur),
              str(self.output_bestand), "-y"],
-            capture_output=True,
             timeout=600
         )
-
-    @staticmethod
-    def _cleanup_temp_dir(temp_dir: Path) -> None:
-        """Verwijder temp directory."""
-        try:
-            import shutil
-            if temp_dir.exists():
-                shutil.rmtree(temp_dir)
-        except Exception:
-            pass
 
     def maak_youtube_beschrijving(self, output_bestand: Optional[str] = None) -> str:
         """Genereer YouTube beschrijving met timestamps."""

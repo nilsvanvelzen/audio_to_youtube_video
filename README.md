@@ -114,6 +114,7 @@ Bestanden moeten de volgende naam hebben:
 - Nummers kunnen 1 of meer digits zijn: `1-`, `01-`, `001-`
 - Separators: `-`, `.`, `_` of spatie
 - Titel kan spaties en speciale tekens bevatten
+- Bestandsnamen met een apostrof worden ondersteund; regelafbrekingen niet
 - Bestanden worden alfabetisch verwerkt
 
 ### Afbeelding
@@ -134,6 +135,15 @@ Het programma genereert:
    - YouTube beschrijving format
    - Automatische timestamps
    - Nummers en titels
+
+3. **FFmpeg-logbestand** (standaard: `output.ffmpeg.log`)
+   - Uitgevoerde FFmpeg-commando's, ook getoond in de terminal
+   - Nieuwe commando's worden aan het bestaande logbestand toegevoegd
+   - FFmpeg-fouten worden in de terminal gemeld
+
+4. **Samengevoegde audio** (`.temp_audio_video/combined.m4a` naast de video)
+   - Blijft bewaard, ook als het maken van de video mislukt
+   - Wordt overschreven bij een volgende conversie naar dezelfde map
 
 ### Voorbeeld output beschrijving
 
@@ -170,6 +180,7 @@ Output:
 ```
 video.mp4          # YouTube video (1920x1080)
 video.txt          # YouTube beschrijving met timestamps
+video.ffmpeg.log   # Uitgevoerde FFmpeg-commando's
 ```
 
 ### Voorbeeld 2: DJ mix zonder afbeelding

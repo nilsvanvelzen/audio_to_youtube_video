@@ -49,7 +49,7 @@ def vraag_invoer_dir() -> Path:
 
 def vraag_afbeelding() -> Path:
     """Vraag gebruiker om optionele afbeelding."""
-    keuze = input("🖼  Wil je een achtergrondafbeelding gebruiken? (j/n): ").strip().lower()
+    keuze = input("🖼  Wil se een achtergrondafbeelding gebruiken? (j/n): ").strip().lower()
     
     if keuze != 'j':
         return None
